@@ -3,6 +3,8 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { ReceiptJson } from './receipt.types';
+import { preprocessImageForOcr, cleanupTempImage } from '../common/preprocess-image';
+import { SettingsService, SETTING_OCR_MODEL, SETTING_EXTRACTION_MODEL } from '../settings/settings.service';
 
 const OLLAMA_BASE = 'http://localhost:11434';
 
@@ -103,6 +105,8 @@ export class OllamaService implements OnModuleInit {
   /** Text model used for OCR text → structured JSON (does not need vision). */
   private _extractionModel: string | null = null;
 
+  constructor(private readonly settingsService: SettingsService) {}
+
   private get debug(): boolean {
     return process.env.OLLAMA_DEBUG === 'true';
   }
@@ -110,10 +114,22 @@ export class OllamaService implements OnModuleInit {
   async onModuleInit(): Promise<void> {
     await this.ensureOllamaRunning();
     const available = await this.listModels();
-    const best = this.pickModel(available, VISION_MODEL_PREFERENCE);
-    this._ocrModel = best;
-    this._extractionModel = best; // defaults to same model; user can override with use-model JSON
-    this.logger.log(`OCR model        : ${this._ocrModel ?? 'none — install a vision model'}`);
+
+    // Restore persisted choices; fall back to auto-detection if the saved
+    // model is no longer installed.
+    const savedOcr        = await this.settingsService.get(SETTING_OCR_MODEL);
+    const savedExtraction = await this.settingsService.get(SETTING_EXTRACTION_MODEL);
+
+    const resolve = (saved: string | null): string | null => {
+      if (saved && available.includes(saved)) return saved;
+      if (saved) this.logger.warn(`Saved model "${saved}" is no longer installed — falling back to auto-detection`);
+      return this.pickModel(available, VISION_MODEL_PREFERENCE);
+    };
+
+    this._ocrModel        = resolve(savedOcr);
+    this._extractionModel = resolve(savedExtraction) ?? this._ocrModel;
+
+    this.logger.log(`OCR model        : ${this._ocrModel        ?? 'none — install a vision model'}`);
     this.logger.log(`Extraction model : ${this._extractionModel ?? 'none'}`);
     if (this.debug) {
       this.logger.debug('OLLAMA_DEBUG=true — full request/response payloads will be logged');
@@ -163,6 +179,7 @@ export class OllamaService implements OnModuleInit {
   async setOcrModel(modelName: string): Promise<void> {
     const match = await this.resolveInstalledModel(modelName);
     this._ocrModel = match;
+    await this.settingsService.set(SETTING_OCR_MODEL, match);
     this.logger.log(`OCR model set to: ${match}`);
   }
 
@@ -170,6 +187,7 @@ export class OllamaService implements OnModuleInit {
   async setExtractionModel(modelName: string): Promise<void> {
     const match = await this.resolveInstalledModel(modelName);
     this._extractionModel = match;
+    await this.settingsService.set(SETTING_EXTRACTION_MODEL, match);
     this.logger.log(`Extraction model set to: ${match}`);
   }
 
@@ -239,7 +257,14 @@ export class OllamaService implements OnModuleInit {
       throw new Error('No OCR model set. Install a vision-capable model (e.g. ollama pull llama3.2-vision).');
     }
 
-    const imageBuffer = fs.readFileSync(imagePath);
+    // Preprocess: greyscale + contrast normalisation + noise removal
+    const preprocessedPath = await preprocessImageForOcr(imagePath);
+    let imageBuffer: Buffer;
+    try {
+      imageBuffer = fs.readFileSync(preprocessedPath);
+    } finally {
+      cleanupTempImage(preprocessedPath);
+    }
     const base64Image = imageBuffer.toString('base64');
 
     const prompt = extraRules.length > 0
@@ -257,10 +282,10 @@ export class OllamaService implements OnModuleInit {
     if (this.debug) {
       this.logger.debug('=== Ollama OCR REQUEST ===');
       this.logger.debug(`Model  : ${requestBody.model}`);
-      this.logger.debug(`Image  : ${imagePath} (${(imageBuffer.length / 1024).toFixed(1)} KB)`);
+      this.logger.debug(`Image  : ${imagePath} → preprocessed (${(imageBuffer.length / 1024).toFixed(1)} KB)`);
       this.logger.debug(`Prompt :\n${prompt}`);
     } else {
-      this.logger.log(`OCR request → model=${this._ocrModel} image=${imagePath} (${(imageBuffer.length / 1024).toFixed(1)} KB)`);
+      this.logger.log(`OCR request → model=${this._ocrModel} image=${imagePath} preprocessed=(${(imageBuffer.length / 1024).toFixed(1)} KB)`);
       this.logger.log(`OCR prompt : ${prompt.slice(0, 120)}${prompt.length > 120 ? '…' : ''}`);
     }
 

@@ -45,6 +45,19 @@ export class JobsController {
     return apiResponse(`/jobs/${jobId}`, jobSummary(job));
   }
 
+  /** GET /jobs/:jobId/ocr-text — return raw OCR text from stage 1 */
+  @Get(':jobId/ocr-text')
+  async getOcrText(@Param('jobId') jobId: string, @Req() req: Request): Promise<object> {
+    const job = await this.jobsService.findById(jobId);
+    if (!job || job.apiKeyValue !== (req['apiKeyValue'] as string)) {
+      throw new NotFoundException(`Job not found: ${jobId}`);
+    }
+    if (job.status === 'running') {
+      return apiResponse(`/jobs/${jobId}/ocr-text`, { status: 'running', ocrText: null });
+    }
+    return apiResponse(`/jobs/${jobId}/ocr-text`, { status: job.status, ocrText: job.ocrText ?? null });
+  }
+
   /** GET /jobs/:jobId/result — get full result for a complete or errored job */
   @Get(':jobId/result')
   async getJobResult(@Param('jobId') jobId: string, @Req() req: Request): Promise<object> {

@@ -35,17 +35,19 @@ export class JobsService {
     });
   }
 
-  async markComplete(jobId: string, result: ReceiptJson): Promise<void> {
+  async markComplete(jobId: string, result: ReceiptJson, ocrText: string): Promise<void> {
     await this.repo.update(jobId, {
       status: 'complete',
       resultJson: JSON.stringify(result),
+      ocrText,
     });
   }
 
-  async markError(jobId: string, errors: string[]): Promise<void> {
+  async markError(jobId: string, errors: string[], ocrText?: string | null): Promise<void> {
     await this.repo.update(jobId, {
       status: 'error',
       errorsJson: JSON.stringify(errors),
+      ...(ocrText != null ? { ocrText } : {}),
     });
   }
 }

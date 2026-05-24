@@ -10,22 +10,28 @@ type JobSummary = {
   updatedAt: string;
 };
 
-export async function listJobs(_rl: Interface, _args: string[]): Promise<void> {
+export async function listJobs(_rl: Interface, args: string[]): Promise<void> {
   const apiKey = loadApiKey();
   if (!apiKey) {
     console.log('\n  No API key stored. Run "get-api-key" first.\n');
     return;
   }
 
+  const showAll = args.includes('-a');
+
   try {
     const res = await fetch(`${API_URL}/jobs`, { headers: { 'x-api-key': apiKey } });
     const data = await res.json() as Record<string, unknown>;
     if (!res.ok) throw new Error((data['message'] as string) ?? `HTTP ${res.status}`);
 
-    const jobs = (data['data'] as Record<string, unknown>)['jobs'] as JobSummary[];
+    let jobs = (data['data'] as Record<string, unknown>)['jobs'] as JobSummary[];
+    if (!showAll) {
+      jobs = jobs.filter(j => j.status === 'running');
+    }
+
     console.log('');
     if (!jobs.length) {
-      console.log('  No jobs found.\n');
+      console.log(showAll ? '  No jobs found.\n' : '  No active jobs. Use "list-jobs -a" to see all jobs.\n');
       return;
     }
 

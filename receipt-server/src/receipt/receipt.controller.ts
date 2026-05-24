@@ -24,6 +24,7 @@ import { FileRecord } from '../files/file-record.entity';
 import { FilesService } from '../files/files.service';
 import { RulesService } from '../rules/rules.service';
 import { JobsService } from '../jobs/jobs.service';
+import { ExtractService } from '../extract/extract.service';
 import { apiResponse } from '../common/api-response';
 
 const execFileAsync = promisify(execFile);
@@ -44,6 +45,7 @@ export class ReceiptController {
     private readonly filesService: FilesService,
     private readonly rulesService: RulesService,
     private readonly jobsService: JobsService,
+    private readonly extractService: ExtractService,
     @InjectRepository(FileRecord)
     private readonly fileRepo: Repository<FileRecord>,
   ) {}
@@ -75,6 +77,7 @@ export class ReceiptController {
 
   /** Background worker: runs OCR + extraction and updates the job record */
   private async runParseJob(jobId: string, file: FileRecord, fileId: string): Promise<void> {
+    let ocrText: string | null = null;
     try {
       const imagePath = await this.resolveImagePath(file);
 
@@ -83,12 +86,30 @@ export class ReceiptController {
         this.rulesService.getRuleTexts('extraction'),
       ]);
 
-      const receipt = await this.ollamaService.parseReceiptFromImage(imagePath, ocrRules, extractionRules);
-      await this.jobsService.markComplete(jobId, receipt);
+      // Stage 1: image → raw text
+      ocrText = await this.ollamaService.extractTextFromImage(imagePath, ocrRules);
+      if (!ocrText) {
+        throw new Error(
+          `OCR model "${this.ollamaService.ocrModel}" returned empty text. ` +
+          `Ensure it is a vision-capable model (e.g. llama3.2-vision, glm-ocr).`,
+        );
+      }
+
+      // Persist the raw OCR text to the extracted directory
+      await this.extractService.saveExtractedText(
+        fileId,
+        file,
+        ocrText,
+        `ollama-vision:${this.ollamaService.ocrModel}`,
+      );
+
+      // Stage 2: raw text → structured JSON
+      const receipt = await this.ollamaService.extractReceiptFromText(ocrText, extractionRules);
+      await this.jobsService.markComplete(jobId, receipt, ocrText);
       this.logger.log(`Job ${jobId} complete for file ${fileId}`);
     } catch (err) {
       const msg = (err as Error).message ?? String(err);
-      await this.jobsService.markError(jobId, [msg]);
+      await this.jobsService.markError(jobId, [msg], ocrText);
       this.logger.error(`Job ${jobId} failed: ${msg}`);
     }
   }
@@ -120,14 +141,17 @@ export class ReceiptController {
       }
     }
 
-    // Render PDF -> PNG
+    // Render PDF -> PNG (all pages, stitched vertically)
     const renderedPath = path.join(this.filesService.storageDir, `${crypto.randomUUID()}.png`);
     const magick = process.env.PDF_RENDERER ?? 'magick';
-    const inputArg = `${toSlash(file.storagePath)}[0]`;
+    // -density must precede the input so Ghostscript reads at the right DPI.
+    // Omitting the [0] page selector renders all pages; -append stitches them
+    // top-to-bottom into a single image.
+    const inputArg = toSlash(file.storagePath);
     const outputArg = toSlash(renderedPath);
 
     try {
-      await execFileAsync(magick, [inputArg, '-density', '300', '-quality', '95', outputArg]);
+      await execFileAsync(magick, ['-density', '300', inputArg, '-quality', '95', '-append', outputArg]);
     } catch (err) {
       throw new BadRequestException(
         `PDF rendering failed: ${(err as Error).message}. ` +

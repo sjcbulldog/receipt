@@ -23,6 +23,7 @@ import { getWorkingDir } from './session';
 import { listJobs } from './commands/list-jobs';
 import { jobStatus } from './commands/job-status';
 import { fetchResult } from './commands/fetch-result';
+import { showText } from './commands/show-text';
 
 type CommandHandler = (rl: Interface, args: string[]) => Promise<void>;
 
@@ -52,6 +53,7 @@ const commands: Record<string, CommandHandler> = {
   'list-jobs': listJobs,
   'job-status': jobStatus,
   'fetch-result': fetchResult,
+  'show-text': showText,
 };
 
 function printHelp(): void {
@@ -76,9 +78,10 @@ function printHelp(): void {
   console.log('    cwd (cd) [dir]               Show or change the current working directory');
   console.log('    pwd                          Print the current working directory');
   console.log('    list-files (ls)              List files in the current working directory');
-  console.log('    list-jobs                    List all parse jobs for this API key');
+  console.log('    list-jobs [-a]               List parse jobs (active only; -a for all)');
   console.log('    job-status [jobId]           Show status of a parse job');
   console.log('    fetch-result [jobId]         Retrieve results of a complete or errored job');
+  console.log('    show-text <jobId>            Display the raw OCR text from a parse job');
   console.log('    delete-uploads           Delete all uploaded images for this API key');
   console.log('    delete-extractions       Delete all parsed receipts/extractions for this API key');
   console.log('    help                     Show this help');

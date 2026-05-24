@@ -17,6 +17,7 @@ import { Extraction } from './extraction.entity';
 import { FileRecord } from '../files/file-record.entity';
 import { FilesService } from '../files/files.service';
 import { OllamaService } from '../receipt/ollama.service';
+import { preprocessImageForOcr, cleanupTempImage } from '../common/preprocess-image';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,6 +76,8 @@ export class ExtractService implements OnModuleInit {
     }
 
     // Prefer Ollama vision OCR; fall back to Tesseract
+    // Ollama preprocessing is handled inside OllamaService.extractTextFromImage.
+    // For Tesseract we preprocess here before handing off.
     let text: string;
     let ocrMethod: string;
     if (this.ollamaService.visionModel) {
@@ -83,13 +86,32 @@ export class ExtractService implements OnModuleInit {
       ocrMethod = `ollama-vision:${this.ollamaService.visionModel}`;
     } else {
       this.logger.log(`Running Tesseract OCR on ${file.originalName} (no vision model available)...`);
-      const result = await Tesseract.recognize(imagePath, 'eng', {
-        logger: () => { /* suppress progress logs */ },
-      });
-      text = result.data.text;
+      const preprocessedPath = await preprocessImageForOcr(imagePath);
+      try {
+        const result = await Tesseract.recognize(preprocessedPath, 'eng', {
+          logger: () => { /* suppress progress logs */ },
+        });
+        text = result.data.text;
+      } finally {
+        cleanupTempImage(preprocessedPath);
+      }
       ocrMethod = 'tesseract';
     }
 
+    return this.saveExtractedText(fileId, file, text, ocrMethod);
+  }
+
+  /**
+   * Writes OCR text to a .txt file in the extracted directory and creates an
+   * Extraction record.  Called both by the explicit extract command and by the
+   * parse-receipt pipeline so all OCR output is stored consistently.
+   */
+  async saveExtractedText(
+    fileId: string,
+    file: FileRecord,
+    text: string,
+    ocrMethod: string,
+  ): Promise<{ id: string; ocrMethod: string }> {
     const id = crypto.randomUUID();
     const extractedPath = path.join(this.extractedDir, `${id}.txt`);
     fs.writeFileSync(extractedPath, text, 'utf8');
@@ -133,11 +155,11 @@ export class ExtractService implements OnModuleInit {
   private async renderPdfToImage(pdfPath: string, outputPngPath: string): Promise<void> {
     const magick = process.env.PDF_RENDERER ?? 'magick';
     const toSlash = (p: string) => p.replace(/\\/g, '/');
-    const inputArg = `${toSlash(pdfPath)}[0]`;
+    const inputArg = toSlash(pdfPath);
     const outputArg = toSlash(outputPngPath);
-    this.logger.log(`PDF render cmd: ${magick} "${inputArg}" -density 300 -quality 95 "${outputArg}"`);
+    this.logger.log(`PDF render cmd: ${magick} -density 300 "${inputArg}" -quality 95 -append "${outputArg}"`);
     try {
-      await execFileAsync(magick, [inputArg, '-density', '300', '-quality', '95', outputArg]);
+      await execFileAsync(magick, ['-density', '300', inputArg, '-quality', '95', '-append', outputArg]);
     } catch (err) {
       throw new BadRequestException(
         `PDF rendering failed: ${(err as Error).message}. ` +

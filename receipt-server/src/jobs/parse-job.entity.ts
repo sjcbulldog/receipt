@@ -32,6 +32,10 @@ export class ParseJob {
   @Column({ type: 'text', nullable: true })
   errorsJson: string | null;
 
+  /** Raw OCR text from stage 1 — populated when OCR completes (even if extraction later fails) */
+  @Column({ type: 'longtext', nullable: true })
+  ocrText: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

@@ -22,6 +22,8 @@ import { Rule } from './rules/rule.entity';
 import { ParseJob } from './jobs/parse-job.entity';
 import { JobsService } from './jobs/jobs.service';
 import { JobsController } from './jobs/jobs.controller';
+import { Setting } from './settings/setting.entity';
+import { SettingsService } from './settings/settings.service';
 
 @Module({
   imports: [
@@ -29,20 +31,34 @@ import { JobsController } from './jobs/jobs.controller';
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        type: 'mysql',
-        host: config.get<string>('DB_HOST', 'localhost'),
-        port: config.get<number>('DB_PORT', 3306),
-        username: config.get<string>('DB_USERNAME'),
-        password: config.get<string>('DB_PASSWORD'),
-        database: config.get<string>('DB_DATABASE'),
-        entities: [ApiKey, FileRecord, Extraction, Rule, ParseJob],
-        synchronize: true,
-      }),
+      useFactory: (config: ConfigService) => {
+        const dbType = config.get<string>('DB_TYPE', 'mysql');
+        const entities = [ApiKey, FileRecord, Extraction, Rule, ParseJob, Setting];
+
+        if (dbType === 'sqlite') {
+          return {
+            type: 'better-sqlite3' as const,
+            database: config.get<string>('DB_PATH', './receipt.sqlite'),
+            entities,
+            synchronize: true,
+          };
+        }
+
+        return {
+          type: 'mysql' as const,
+          host: config.get<string>('DB_HOST', 'localhost'),
+          port: config.get<number>('DB_PORT', 3306),
+          username: config.get<string>('DB_USERNAME'),
+          password: config.get<string>('DB_PASSWORD'),
+          database: config.get<string>('DB_DATABASE'),
+          entities,
+          synchronize: true,
+        };
+      },
     }),
-    TypeOrmModule.forFeature([ApiKey, FileRecord, Extraction, Rule, ParseJob]),
+    TypeOrmModule.forFeature([ApiKey, FileRecord, Extraction, Rule, ParseJob, Setting]),
   ],
   controllers: [HelloController, KeysController, FilesController, ExtractController, ReceiptController, ModelsController, StatusController, RulesController, JobsController],
-  providers: [KeysService, ApiKeyGuard, FilesService, ExtractService, OllamaService, RulesService, JobsService],
+  providers: [KeysService, ApiKeyGuard, FilesService, ExtractService, OllamaService, RulesService, JobsService, SettingsService],
 })
 export class AppModule {}
